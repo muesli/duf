@@ -193,7 +193,19 @@ func printVersion() {
 	fmt.Println()
 }
 
+func printWarnings(warnings []string) {
+	if *warns {
+		for _, warning := range warnings {
+			fmt.Fprintln(os.Stderr, warning)
+		}
+	}
+}
+
 func main() {
+	run(mounts)
+}
+
+func run(readMounts func() ([]Mount, []string, error)) {
 	// hide -h from help, it's just for df compatibility
 	_ = flag.CommandLine.MarkHidden("human-readable")
 	flag.Parse()
@@ -204,7 +216,7 @@ func main() {
 	}
 
 	// read mount table
-	m, warnings, err := mounts()
+	m, warnings, err := readMounts()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -212,6 +224,7 @@ func main() {
 
 	// print JSON
 	if *jsonOutput {
+		printWarnings(warnings)
 		if err = renderJSON(m); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
@@ -334,12 +347,7 @@ func main() {
 		}
 	}
 
-	// print out warnings
-	if *warns {
-		for _, warning := range warnings {
-			fmt.Fprintln(os.Stderr, warning)
-		}
-	}
+	printWarnings(warnings)
 
 	// detect terminal width
 	isTerminal := term.IsTerminal(int(os.Stdout.Fd()))
