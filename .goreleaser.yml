@@ -24,6 +24,7 @@ builds:
       - 386
       - arm
       - ppc64le
+      - riscv64
     goarm:
       - 6
       - 7
@@ -32,6 +33,14 @@ builds:
         goarm: "6"
       - goos: windows
         goarm: "7"
+      - goos: windows
+        goarch: riscv64
+      - goos: darwin
+        goarch: riscv64
+      - goos: freebsd
+        goarch: riscv64
+      - goos: openbsd
+        goarch: riscv64
 
 archives:
   - format_overrides:
