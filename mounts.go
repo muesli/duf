@@ -23,6 +23,7 @@ type Mount struct {
 	Blocks     uint64      `json:"blocks"`
 	BlockSize  uint64      `json:"block_size"`
 	Metadata   interface{} `json:"-"`
+	bindMount  bool
 }
 
 func readLines(filename string) ([]string, error) {

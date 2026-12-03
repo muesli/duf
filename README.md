@@ -82,6 +82,12 @@ You can show and hide specific tables:
     duf --only local,network,fuse,special,loops,binds
     duf --hide local,network,fuse,special,loops,binds
 
+On Linux, `duf --only binds` shows recognized bind mounts of filesystem
+subdirectories or files. A normal listing hides these mounts. You can also
+select one by passing its path to `duf`. Linux reports a bind of an entire
+filesystem root like a second mount of that filesystem, so it stays in its
+usual group.
+
 You can also show and hide specific filesystems:
 
     duf --only-fs tmpfs,vfat
