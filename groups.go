@@ -23,24 +23,14 @@ type FilterOptions struct {
 
 	HiddenMountPoints map[string]struct{}
 	OnlyMountPoints   map[string]struct{}
+	HasPathArgs       bool
 }
 
-// renderTables renders all tables.
-func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
+func groupMounts(m []Mount, filters FilterOptions) map[string][]Mount {
 	deviceMounts := make(map[string][]Mount)
 	hasOnlyDevices := len(filters.OnlyDevices) != 0
-
-	_, hideLocal := filters.HiddenDevices[localDevice]
-	_, hideNetwork := filters.HiddenDevices[networkDevice]
-	_, hideFuse := filters.HiddenDevices[fuseDevice]
-	_, hideSpecial := filters.HiddenDevices[specialDevice]
 	_, hideLoops := filters.HiddenDevices[loopsDevice]
 	_, hideBinds := filters.HiddenDevices[bindsMount]
-
-	_, onlyLocal := filters.OnlyDevices[localDevice]
-	_, onlyNetwork := filters.OnlyDevices[networkDevice]
-	_, onlyFuse := filters.OnlyDevices[fuseDevice]
-	_, onlySpecial := filters.OnlyDevices[specialDevice]
 	_, onlyLoops := filters.OnlyDevices[loopsDevice]
 	_, onlyBinds := filters.OnlyDevices[bindsMount]
 
@@ -58,21 +48,22 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 			}
 		}
 
-		// skip hidden devices
-		if isHiddenFs(v) && !*all {
-			continue
-		}
-
-		// skip bind-mounts
-		if strings.Contains(v.Opts, "bind") {
+		group := deviceType(v)
+		mountOptions := "," + v.Opts + ","
+		if v.bindMount || strings.Contains(mountOptions, ",bind,") || strings.Contains(mountOptions, ",rbind,") {
 			if (hasOnlyDevices && !onlyBinds) || (hideBinds && !*all) {
 				continue
 			}
+			group = bindsMount
 		}
 
-		// skip loop devices
+		if group != bindsMount && isHiddenFs(v) && !*all {
+			continue
+		}
+
+		// A bind on a loop device is still selected by --only binds.
 		if strings.HasPrefix(v.Device, "/dev/loop") {
-			if (hasOnlyDevices && !onlyLoops) || (hideLoops && !*all) {
+			if (hasOnlyDevices && !onlyLoops && group != bindsMount) || (hideLoops && !*all) {
 				continue
 			}
 		}
@@ -101,11 +92,26 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 			}
 		}
 
-		t := deviceType(v)
-		deviceMounts[t] = append(deviceMounts[t], v)
+		deviceMounts[group] = append(deviceMounts[group], v)
 	}
 
-	// print tables
+	return deviceMounts
+}
+
+// renderTables renders all tables.
+func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
+	deviceMounts := groupMounts(m, filters)
+	hasOnlyDevices := len(filters.OnlyDevices) != 0
+	_, hideLocal := filters.HiddenDevices[localDevice]
+	_, hideNetwork := filters.HiddenDevices[networkDevice]
+	_, hideFuse := filters.HiddenDevices[fuseDevice]
+	_, hideSpecial := filters.HiddenDevices[specialDevice]
+	_, onlyLocal := filters.OnlyDevices[localDevice]
+	_, onlyNetwork := filters.OnlyDevices[networkDevice]
+	_, onlyFuse := filters.OnlyDevices[fuseDevice]
+	_, onlySpecial := filters.OnlyDevices[specialDevice]
+	_, onlyBinds := filters.OnlyDevices[bindsMount]
+
 	for _, devType := range groups {
 		mounts := deviceMounts[devType]
 
@@ -120,11 +126,17 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 				shouldPrint = (hasOnlyDevices && onlyFuse) || (!hasOnlyDevices && !hideFuse)
 			case specialDevice:
 				shouldPrint = (hasOnlyDevices && onlySpecial) || (!hasOnlyDevices && !hideSpecial)
+			case bindsMount:
+				shouldPrint = onlyBinds || (!hasOnlyDevices && (filters.HasPathArgs || len(filters.OnlyMountPoints) != 0))
 			}
 		}
 
 		if shouldPrint {
-			printTable(devType, mounts, opts)
+			title := devType
+			if devType == bindsMount {
+				title = "bind-mounted"
+			}
+			printTable(title, mounts, opts)
 		}
 	}
 }

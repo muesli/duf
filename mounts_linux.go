@@ -26,7 +26,7 @@ const (
 	// (2) major:minor: value of st_dev for files on filesystem.
 	//mountinfoMajorMinor = 2
 	// (3) root: root of the mount within the filesystem.
-	//mountinfoRoot = 3
+	mountinfoRoot = 3
 	// (4) mount point: mount point relative to the process's root.
 	mountinfoMountPoint = 4
 	// (5) mount options: per mount options.
@@ -93,6 +93,7 @@ func mounts() ([]Mount, []string, error) {
 			Device:     device,
 			Mountpoint: mountPoint,
 			Fstype:     fstype,
+			bindMount:  isLinuxSubtreeMount(fields),
 			Type:       fsTypeMap[int64(stat.Type)], //nolint:unconvert
 			Opts:       mountOpts,
 			Metadata:   stat,
@@ -120,6 +121,29 @@ func mounts() ([]Mount, []string, error) {
 	}
 
 	return ret, warnings, nil
+}
+
+// Linux mountinfo reports the mounted subtree, without a "bind" mount option.
+func isLinuxSubtreeMount(fields [11]string) bool {
+	root := fields[mountinfoRoot]
+	if root == "" || root == "/" || fields[mountinfoMountPoint] == "/" {
+		return false
+	}
+
+	switch fields[mountinfoFsType] {
+	case "ext2", "ext3", "ext4", "xfs", "tmpfs":
+		return true
+	case "btrfs":
+		// A whole subvolume is a normal mount. Only its subtrees indicate a bind.
+		for _, opt := range strings.Split(fields[mountinfoSuperOptions], ",") {
+			if subvol, ok := strings.CutPrefix(opt, "subvol="); ok && subvol != "" {
+				// Mount options also escape commas, unlike the mount root field.
+				subvol = strings.ReplaceAll(subvol, `\054`, ",")
+				return strings.HasPrefix(root, strings.TrimSuffix(subvol, "/")+"/")
+			}
+		}
+	}
+	return false
 }
 
 // splitMountInfoFields splits a mountinfo line into its fields.
