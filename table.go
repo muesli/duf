@@ -63,6 +63,23 @@ func appendHeaders(tab table.Writer) {
 	tab.AppendHeader(headers)
 }
 
+// sanitizeText removes ASCII and C1 control characters from mount metadata
+// before it is written to the terminal. Mount metadata comes from the kernel's
+// mount table, where an unprivileged user can place arbitrary bytes with a FUSE
+// mount, so an escape sequence there would otherwise be interpreted by the
+// terminal of whoever runs duf on the same host.
+func sanitizeText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r < 0x20, r == 0x7f:
+			return -1
+		case r >= 0x80 && r <= 0x9f:
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // appendRows adds data rows to the table for each mount.
 func appendRows(tab table.Writer, m []Mount) {
 	for _, v := range m {
@@ -81,7 +98,7 @@ func appendRows(tab table.Writer, m []Mount) {
 		}
 
 		tab.AppendRow([]interface{}{
-			termenv.String(v.Mountpoint).Foreground(theme.colorBlue), // mounted on
+			termenv.String(sanitizeText(v.Mountpoint)).Foreground(theme.colorBlue), // mounted on
 			v.Total,      // size
 			v.Used,       // used
 			v.Free,       // avail
@@ -90,8 +107,8 @@ func appendRows(tab table.Writer, m []Mount) {
 			v.InodesUsed, // inodes used
 			v.InodesFree, // inodes avail
 			inodeUsage,   // inodes use%
-			termenv.String(v.Fstype).Foreground(theme.colorGray), // type
-			termenv.String(v.Device).Foreground(theme.colorGray), // filesystem
+			termenv.String(sanitizeText(v.Fstype)).Foreground(theme.colorGray), // type
+			termenv.String(sanitizeText(v.Device)).Foreground(theme.colorGray), // filesystem
 			v.Total,      // size sorting helper
 			v.Used,       // used sorting helper
 			v.Free,       // avail sorting helper
