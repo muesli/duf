@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"runtime/debug"
 	"strconv"
@@ -64,6 +65,23 @@ func renderJSON(m []Mount) error {
 	}
 
 	fmt.Println(string(output))
+	return nil
+}
+
+func validateUsageThresholds(value string) error {
+	thresholds := strings.Split(value, ",")
+	if len(thresholds) != 2 {
+		return fmt.Errorf("invalid option '%s'", value)
+	}
+	for _, threshold := range thresholds {
+		v, err := strconv.ParseFloat(threshold, 64)
+		if err != nil {
+			return err
+		}
+		if math.IsNaN(v) || v < 0 || v > 1 {
+			return fmt.Errorf("threshold '%s' must be between 0 and 1", threshold)
+		}
+	}
 	return nil
 }
 
@@ -321,17 +339,9 @@ func main() {
 	}
 
 	// validate usage thresholds
-	usageThresholds := strings.Split(*usageThreshold, ",")
-	if len(usageThresholds) != 2 {
-		fmt.Fprintln(os.Stderr, fmt.Errorf("error parsing usage-threshold: invalid option '%s'", *usageThreshold))
+	if err := validateUsageThresholds(*usageThreshold); err != nil {
+		fmt.Fprintln(os.Stderr, "error parsing usage-threshold:", err)
 		os.Exit(1)
-	}
-	for _, threshold := range usageThresholds {
-		_, err = strconv.ParseFloat(threshold, 64)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "error parsing usage-threshold:", err)
-			os.Exit(1)
-		}
 	}
 
 	// print out warnings
