@@ -270,6 +270,7 @@ func main() {
 		OnlyFilesystems:   parseCommaSeparatedValues(*onlyFs),
 		HiddenMountPoints: parseCommaSeparatedValues(*hideMp),
 		OnlyMountPoints:   parseCommaSeparatedValues(*onlyMp),
+		HasPathArgs:       len(flag.Args()) > 0,
 	}
 	err = validateGroups(filters.HiddenDevices)
 	if err != nil {
