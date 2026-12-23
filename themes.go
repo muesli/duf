@@ -65,9 +65,9 @@ func loadTheme(theme string) (Theme, error) {
 		colorGray:     env.Color("7"),
 		colorMagenta:  env.Color("13"),
 		colorCyan:     env.Color("8"),
-		colorBgRed:    env.Color("1"),
-		colorBgYellow: env.Color("3"),
-		colorBgGreen:  env.Color("2"),
+		colorBgRed:    env.Color("8"),
+		colorBgYellow: env.Color("8"),
+		colorBgGreen:  env.Color("8"),
 	}
 
 	if _, ok := themes[theme]; !ok {
