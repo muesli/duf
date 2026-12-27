@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -509,8 +510,9 @@ func sizeToString(size uint64) (str string) {
 }
 
 // stringToSize transforms an SI size into a number.
-func stringToSize(s string) (size uint64, err error) {
-	regex := regexp.MustCompile(`^(\d+)([KMGTPE]?)$`)
+func stringToSize(s string) (uint64, error) {
+	const prefixes = "KMGTPE"
+	regex := regexp.MustCompile(`^(\d+)([` + prefixes + `]?)$`)
 	matches := regex.FindStringSubmatch(s)
 	if len(matches) == 0 {
 		return 0, fmt.Errorf("'%s' is not valid, must have integer with optional SI prefix", s)
@@ -520,29 +522,15 @@ func stringToSize(s string) (size uint64, err error) {
 	if err != nil {
 		return 0, err
 	}
-	if matches[2] != "" {
-		prefix := matches[2]
-		switch prefix {
-		case "K":
-			size = num << 10
-		case "M":
-			size = num << 20
-		case "G":
-			size = num << 30
-		case "T":
-			size = num << 40
-		case "P":
-			size = num << 50
-		case "E":
-			size = num << 60
-		default:
-			err = fmt.Errorf("prefix '%s' not allowed, valid prefixes are K, M, G, T, P, E", prefix)
-			return
-		}
-	} else {
-		size = num
+	if matches[2] == "" {
+		return num, nil
 	}
-	return
+
+	shift := 10 * (strings.IndexByte(prefixes, matches[2][0]) + 1)
+	if num > math.MaxUint64>>shift {
+		return 0, fmt.Errorf("'%s' exceeds the maximum size of %d bytes", s, uint64(math.MaxUint64))
+	}
+	return num << shift, nil
 }
 
 // stringToColumn converts a column name to its index.
