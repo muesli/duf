@@ -5,12 +5,13 @@ import (
 )
 
 const (
-	localDevice   = "local"
-	networkDevice = "network"
-	fuseDevice    = "fuse"
-	specialDevice = "special"
-	loopsDevice   = "loops"
-	bindsMount    = "binds"
+	localDevice    = "local"
+	networkDevice  = "network"
+	fuseDevice     = "fuse"
+	specialDevice  = "special"
+	loopsDevice    = "loops"
+	bindsMount     = "binds"
+	snapshotsMount = "snapshots"
 )
 
 // FilterOptions contains all filters.
@@ -25,19 +26,32 @@ type FilterOptions struct {
 	OnlyMountPoints   map[string]struct{}
 }
 
+// Snapshots appear in the local table, but can be selected independently.
+func (filters FilterOptions) includeLocalMount(m Mount) bool {
+	snapshot := strings.EqualFold(m.Fstype, "zfs") && strings.Contains(m.Device, "@")
+	if _, hide := filters.HiddenDevices[snapshotsMount]; hide && snapshot {
+		return false
+	}
+	if len(filters.OnlyDevices) != 0 {
+		_, local := filters.OnlyDevices[localDevice]
+		_, snapshots := filters.OnlyDevices[snapshotsMount]
+		return local || (snapshots && snapshot)
+	}
+	_, hideLocal := filters.HiddenDevices[localDevice]
+	return !hideLocal
+}
+
 // renderTables renders all tables.
 func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 	deviceMounts := make(map[string][]Mount)
 	hasOnlyDevices := len(filters.OnlyDevices) != 0
 
-	_, hideLocal := filters.HiddenDevices[localDevice]
 	_, hideNetwork := filters.HiddenDevices[networkDevice]
 	_, hideFuse := filters.HiddenDevices[fuseDevice]
 	_, hideSpecial := filters.HiddenDevices[specialDevice]
 	_, hideLoops := filters.HiddenDevices[loopsDevice]
 	_, hideBinds := filters.HiddenDevices[bindsMount]
 
-	_, onlyLocal := filters.OnlyDevices[localDevice]
 	_, onlyNetwork := filters.OnlyDevices[networkDevice]
 	_, onlyFuse := filters.OnlyDevices[fuseDevice]
 	_, onlySpecial := filters.OnlyDevices[specialDevice]
@@ -102,6 +116,9 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 		}
 
 		t := deviceType(v)
+		if t == localDevice && !*all && !filters.includeLocalMount(v) {
+			continue
+		}
 		deviceMounts[t] = append(deviceMounts[t], v)
 	}
 
@@ -109,11 +126,9 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 	for _, devType := range groups {
 		mounts := deviceMounts[devType]
 
-		shouldPrint := *all
+		shouldPrint := *all || devType == localDevice
 		if !shouldPrint {
 			switch devType {
-			case localDevice:
-				shouldPrint = (hasOnlyDevices && onlyLocal) || (!hasOnlyDevices && !hideLocal)
 			case networkDevice:
 				shouldPrint = (hasOnlyDevices && onlyNetwork) || (!hasOnlyDevices && !hideNetwork)
 			case fuseDevice:

@@ -28,7 +28,7 @@ var (
 	env   = termenv.EnvColorProfile()
 	theme Theme
 
-	groups        = []string{localDevice, networkDevice, fuseDevice, specialDevice, loopsDevice, bindsMount}
+	groups        = []string{localDevice, networkDevice, fuseDevice, specialDevice, loopsDevice, bindsMount, snapshotsMount}
 	allowedValues = strings.Join(groups, ", ")
 
 	all         = flag.Bool("all", false, "include pseudo, duplicate, inaccessible file systems")

@@ -31,6 +31,11 @@ You can show and hide specific tables:
   $ duf --only local,network,fuse,special,loops,binds
   $ duf --hide local,network,fuse,special,loops,binds
 
+You can hide mounted ZFS snapshots or list just the snapshots:
+
+  $ duf --hide snapshots
+  $ duf --only snapshots
+
 You can also show and hide specific filesystems:
 
   $ duf --only-fs tmpfs,vfat
