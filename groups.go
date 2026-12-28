@@ -25,23 +25,30 @@ type FilterOptions struct {
 	OnlyMountPoints   map[string]struct{}
 }
 
+func (f FilterOptions) showDevice(device, group string, showAll bool) bool {
+	if strings.HasPrefix(device, "/dev/loop") {
+		if _, hidden := f.HiddenDevices[loopsDevice]; hidden && !showAll {
+			return false
+		}
+		// Loop devices share a table with other devices, so --only
+		// must match the "loops" selector on each individual row.
+		if len(f.OnlyDevices) != 0 {
+			_, selected := f.OnlyDevices[loopsDevice]
+			return selected
+		}
+	}
+
+	_, selected := f.OnlyDevices[group]
+	_, hidden := f.HiddenDevices[group]
+	return showAll || selected || (len(f.OnlyDevices) == 0 && !hidden)
+}
+
 // renderTables renders all tables.
 func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 	deviceMounts := make(map[string][]Mount)
 	hasOnlyDevices := len(filters.OnlyDevices) != 0
 
-	_, hideLocal := filters.HiddenDevices[localDevice]
-	_, hideNetwork := filters.HiddenDevices[networkDevice]
-	_, hideFuse := filters.HiddenDevices[fuseDevice]
-	_, hideSpecial := filters.HiddenDevices[specialDevice]
-	_, hideLoops := filters.HiddenDevices[loopsDevice]
 	_, hideBinds := filters.HiddenDevices[bindsMount]
-
-	_, onlyLocal := filters.OnlyDevices[localDevice]
-	_, onlyNetwork := filters.OnlyDevices[networkDevice]
-	_, onlyFuse := filters.OnlyDevices[fuseDevice]
-	_, onlySpecial := filters.OnlyDevices[specialDevice]
-	_, onlyLoops := filters.OnlyDevices[loopsDevice]
 	_, onlyBinds := filters.OnlyDevices[bindsMount]
 
 	// sort/filter devices
@@ -66,13 +73,6 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 		// skip bind-mounts
 		if strings.Contains(v.Opts, "bind") {
 			if (hasOnlyDevices && !onlyBinds) || (hideBinds && !*all) {
-				continue
-			}
-		}
-
-		// skip loop devices
-		if strings.HasPrefix(v.Device, "/dev/loop") {
-			if (hasOnlyDevices && !onlyLoops) || (hideLoops && !*all) {
 				continue
 			}
 		}
@@ -102,28 +102,14 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 		}
 
 		t := deviceType(v)
-		deviceMounts[t] = append(deviceMounts[t], v)
+		if filters.showDevice(v.Device, t, *all) {
+			deviceMounts[t] = append(deviceMounts[t], v)
+		}
 	}
 
 	// print tables
 	for _, devType := range groups {
-		mounts := deviceMounts[devType]
-
-		shouldPrint := *all
-		if !shouldPrint {
-			switch devType {
-			case localDevice:
-				shouldPrint = (hasOnlyDevices && onlyLocal) || (!hasOnlyDevices && !hideLocal)
-			case networkDevice:
-				shouldPrint = (hasOnlyDevices && onlyNetwork) || (!hasOnlyDevices && !hideNetwork)
-			case fuseDevice:
-				shouldPrint = (hasOnlyDevices && onlyFuse) || (!hasOnlyDevices && !hideFuse)
-			case specialDevice:
-				shouldPrint = (hasOnlyDevices && onlySpecial) || (!hasOnlyDevices && !hideSpecial)
-			}
-		}
-
-		if shouldPrint {
+		if mounts := deviceMounts[devType]; len(mounts) > 0 {
 			printTable(devType, mounts, opts)
 		}
 	}
