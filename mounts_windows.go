@@ -25,10 +25,10 @@ func getMountPoint(guidBuf []uint16) (mountPoint string, err error) {
 	var rootPathLen uint32
 	rootPathBuf := make([]uint16, rootPathBufLen)
 
-	err = windows.GetVolumePathNamesForVolumeName(&guidBuf[0], &rootPathBuf[0], rootPathBufLen*2, &rootPathLen)
+	err = windows.GetVolumePathNamesForVolumeName(&guidBuf[0], &rootPathBuf[0], rootPathBufLen, &rootPathLen)
 	if err != nil && err.(windows.Errno) == windows.ERROR_MORE_DATA {
 		// Retry if buffer size is too small
-		rootPathBuf = make([]uint16, (rootPathLen+1)/2)
+		rootPathBuf = make([]uint16, rootPathLen)
 		err = windows.GetVolumePathNamesForVolumeName(
 			&guidBuf[0], &rootPathBuf[0], rootPathLen, &rootPathLen)
 	}
@@ -39,9 +39,9 @@ func getVolumeInfo(guidOrMountPointBuf []uint16) (volumeName string, fsType stri
 	volumeNameBuf := make([]uint16, volumeNameBufLen)
 	fsTypeBuf := make([]uint16, fileSystemBufLen)
 
-	err = windows.GetVolumeInformation(&guidOrMountPointBuf[0], &volumeNameBuf[0], volumeNameBufLen*2,
+	err = windows.GetVolumeInformation(&guidOrMountPointBuf[0], &volumeNameBuf[0], volumeNameBufLen,
 		nil, nil, nil,
-		&fsTypeBuf[0], fileSystemBufLen*2)
+		&fsTypeBuf[0], fileSystemBufLen)
 
 	return windows.UTF16ToString(volumeNameBuf), windows.UTF16ToString(fsTypeBuf), err
 }
@@ -135,13 +135,13 @@ func getMountFromMountPoint(mountPointBuf []uint16) (m Mount, warnings []string)
 func appendLocalMounts(mounts []Mount, warnings []string) ([]Mount, []string, error) {
 	guidBuf := make([]uint16, guidBufLen)
 
-	hFindVolume, err := windows.FindFirstVolume(&guidBuf[0], guidBufLen*2)
+	hFindVolume, err := windows.FindFirstVolume(&guidBuf[0], guidBufLen)
 	if err != nil {
 		return mounts, warnings, err
 	}
 
 VolumeLoop:
-	for ; ; err = windows.FindNextVolume(hFindVolume, &guidBuf[0], guidBufLen*2) {
+	for ; ; err = windows.FindNextVolume(hFindVolume, &guidBuf[0], guidBufLen) {
 		if err != nil {
 			switch err.(windows.Errno) {
 			case windows.ERROR_NO_MORE_FILES:
