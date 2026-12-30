@@ -68,7 +68,7 @@ func byteToString(orig []byte) string {
 		n = i + 1
 	}
 	if n == -1 {
-		return string(orig)
+		return ""
 	}
 	return string(orig[l:n])
 }
