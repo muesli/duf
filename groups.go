@@ -105,9 +105,13 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 		deviceMounts[t] = append(deviceMounts[t], v)
 	}
 
-	// print tables
+	// Only the groups that will be printed should influence the layout.
+	var visible []mountTable
 	for _, devType := range groups {
 		mounts := deviceMounts[devType]
+		if len(mounts) == 0 {
+			continue
+		}
 
 		shouldPrint := *all
 		if !shouldPrint {
@@ -124,7 +128,8 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 		}
 
 		if shouldPrint {
-			printTable(devType, mounts, opts)
+			visible = append(visible, mountTable{title: devType, mounts: mounts})
 		}
 	}
+	printTables(visible, opts)
 }
