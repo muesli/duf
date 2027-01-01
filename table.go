@@ -2,24 +2,31 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/jedib0t/go-pretty/v6/text"
-	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
 )
 
 // TableOptions contains all options for the table.
 type TableOptions struct {
+	Writer    io.Writer
 	Columns   []int
 	SortBy    int
 	Reverse   bool
 	Style     table.Style
 	StyleName string
+}
+
+type mountTable struct {
+	title  string
+	mounts []Mount
 }
 
 // Column defines a column.
@@ -46,311 +53,235 @@ var columns = []Column{
 	{ID: "filesystem", Name: "Filesystem", SortIndex: 11},
 }
 
-// initializeTable sets up the table writer with initial configurations.
-func initializeTable(tab table.Writer, opts TableOptions) {
-	tab.SetAllowedRowLength(int(*width))
-	tab.SetOutputMirror(os.Stdout)
-	tab.Style().Options.SeparateColumns = true
-	tab.SetStyle(opts.Style)
+// Prepare all visible groups using one layout, but leave sorting and
+// rendering to each group's own writer.
+type tableLayout struct {
+	visible               []int
+	widths                map[int]int
+	minimum               map[int]int
+	headers               table.Row
+	yellowAvail, redAvail uint64
 }
 
-// appendHeaders adds the header row to the table.
-func appendHeaders(tab table.Writer) {
-	headers := table.Row{}
-	for _, v := range columns {
-		headers = append(headers, v.Name)
+func newTableLayout(opts TableOptions) *tableLayout {
+	l := &tableLayout{widths: make(map[int]int), minimum: map[int]int{1: 1, 10: 1, 11: 1}}
+	// --output selects columns. Keep their existing display order.
+	for i, column := range columns {
+		if slices.Contains(opts.Columns, i+1) {
+			l.visible = append(l.visible, i+1)
+			l.headers = append(l.headers, column.Name)
+			l.widths[i+1] = text.StringWidthWithoutEscSequences(column.Name)
+		}
 	}
-	tab.AppendHeader(headers)
+	if l.widths[4] > 0 {
+		yellow, red, _ := strings.Cut(*availThreshold, ",")
+		l.yellowAvail, _ = stringToSize(yellow)
+		l.redAvail, _ = stringToSize(red)
+	}
+	return l
 }
 
-// appendRows adds data rows to the table for each mount.
-func appendRows(tab table.Writer, m []Mount) {
-	for _, v := range m {
-		var usage, inodeUsage float64
-		if v.Total > 0 {
-			usage = float64(v.Used) / float64(v.Total)
-			if usage > 1.0 {
-				usage = 1.0
-			}
-		}
-		if v.Inodes > 0 {
-			inodeUsage = float64(v.InodesUsed) / float64(v.Inodes)
-			if inodeUsage > 1.0 {
-				inodeUsage = 1.0
-			}
+// Keep the label with its value. Widths are measured before we know
+// how much room is left for a bar.
+type usageCell struct {
+	value float64
+	label string
+}
+
+func newUsageCell(used, total uint64) usageCell {
+	var value float64
+	if total > 0 {
+		value = min(1, float64(used)/float64(total))
+	}
+	return usageCell{value, fmt.Sprintf("%.1f%%", value*100)}
+}
+
+// appendRows measures the same cells that go-pretty will render. Widths
+// are shared by the visible tables, while rows and sort keys stay local.
+func (l *tableLayout) appendRows(tab table.Writer, mounts []Mount, sortBy int) {
+	for i := range mounts {
+		v := &mounts[i]
+		usage := newUsageCell(v.Used, v.Total)
+		inodeUsage := newUsageCell(v.InodesUsed, v.Inodes)
+		cells := [...]any{
+			nil, // column numbers start at one
+			termenv.String(v.Mountpoint).Foreground(theme.colorBlue).String(),
+			sizeToString(v.Total),
+			sizeToString(v.Used),
+			formatSpace(v.Free, l.yellowAvail, l.redAvail),
+			usage,
+			strconv.FormatUint(v.Inodes, 10),
+			strconv.FormatUint(v.InodesUsed, 10),
+			strconv.FormatUint(v.InodesFree, 10),
+			inodeUsage,
+			termenv.String(v.Fstype).Foreground(theme.colorGray).String(),
+			termenv.String(v.Device).Foreground(theme.colorGray).String(),
+			// Sort numeric columns by the original values.
+			v.Total, v.Used, v.Free, usage.value,
+			v.Inodes, v.InodesUsed, v.InodesFree, inodeUsage.value,
 		}
 
-		tab.AppendRow([]interface{}{
-			termenv.String(v.Mountpoint).Foreground(theme.colorBlue), // mounted on
-			v.Total,      // size
-			v.Used,       // used
-			v.Free,       // avail
-			usage,        // use%
-			v.Inodes,     // inodes
-			v.InodesUsed, // inodes used
-			v.InodesFree, // inodes avail
-			inodeUsage,   // inodes use%
-			termenv.String(v.Fstype).Foreground(theme.colorGray), // type
-			termenv.String(v.Device).Foreground(theme.colorGray), // filesystem
-			v.Total,      // size sorting helper
-			v.Used,       // used sorting helper
-			v.Free,       // avail sorting helper
-			usage,        // use% sorting helper
-			v.Inodes,     // inodes sorting helper
-			v.InodesUsed, // inodes used sorting helper
-			v.InodesFree, // inodes avail sorting helper
-			inodeUsage,   // inodes use% sorting helper
-		})
+		// go-pretty stringifies even hidden cells. Pass only the visible
+		// columns and the one original value needed for sorting.
+		row := make(table.Row, len(l.visible)+1)
+		for i, col := range l.visible {
+			row[i] = cells[col]
+			l.measure(col, row[i])
+		}
+		row[len(l.visible)] = cells[sortBy]
+		tab.AppendRow(row)
 	}
 }
 
-// computeMaxContentWidths calculates the maximum content width for each visible column.
-func computeMaxContentWidths(m []Mount, opts TableOptions) map[int]int {
-	visibleCols := append([]int{}, opts.Columns...)
-	maxColContent := map[int]int{}
-	// Seed with headers
-	for _, ci := range visibleCols {
-		maxColContent[ci] = runewidth.StringWidth(columns[ci-1].Name)
+func (l *tableLayout) measure(col int, cell any) {
+	var width int
+	switch value := cell.(type) {
+	case string:
+		width = text.LongestLineLen(strings.ReplaceAll(value, "\t", "    "))
+		if l.minimum[col] == 1 && strings.IndexFunc(value, func(r rune) bool { return text.RuneWidth(r) > 1 }) >= 0 {
+			l.minimum[col] = 2
+		}
+	case usageCell:
+		width = len(value.label)
 	}
-	for _, v := range m {
-		if inColumns(opts.Columns, 1) {
-			if w := runewidth.StringWidth(v.Mountpoint); w > maxColContent[1] {
-				maxColContent[1] = w
-			}
-		}
-		if inColumns(opts.Columns, 2) {
-			if w := runewidth.StringWidth(sizeToString(v.Total)); w > maxColContent[2] {
-				maxColContent[2] = w
-			}
-		}
-		if inColumns(opts.Columns, 3) {
-			if w := runewidth.StringWidth(sizeToString(v.Used)); w > maxColContent[3] {
-				maxColContent[3] = w
-			}
-		}
-		if inColumns(opts.Columns, 4) {
-			if w := runewidth.StringWidth(sizeToString(v.Free)); w > maxColContent[4] {
-				maxColContent[4] = w
-			}
-		}
-		if inColumns(opts.Columns, 5) {
-			var usage float64
-			if v.Total > 0 {
-				usage = float64(v.Used) / float64(v.Total)
-				if usage > 1.0 {
-					usage = 1.0
-				}
-			}
-			percentStr := fmt.Sprintf("%.1f%%", usage*100)
-			if w := runewidth.StringWidth(percentStr); w > maxColContent[5] {
-				maxColContent[5] = w
-			}
-		}
-		if inColumns(opts.Columns, 6) {
-			if w := runewidth.StringWidth(strconv.FormatUint(v.Inodes, 10)); w > maxColContent[6] {
-				maxColContent[6] = w
-			}
-		}
-		if inColumns(opts.Columns, 7) {
-			if w := runewidth.StringWidth(strconv.FormatUint(v.InodesUsed, 10)); w > maxColContent[7] {
-				maxColContent[7] = w
-			}
-		}
-		if inColumns(opts.Columns, 8) {
-			if w := runewidth.StringWidth(strconv.FormatUint(v.InodesFree, 10)); w > maxColContent[8] {
-				maxColContent[8] = w
-			}
-		}
-		if inColumns(opts.Columns, 9) {
-			var usage float64
-			if v.Inodes > 0 {
-				usage = float64(v.InodesUsed) / float64(v.Inodes)
-				if usage > 1.0 {
-					usage = 1.0
-				}
-			}
-			percentStr := fmt.Sprintf("%.1f%%", usage*100)
-			if w := runewidth.StringWidth(percentStr); w > maxColContent[9] {
-				maxColContent[9] = w
-			}
-		}
-		if inColumns(opts.Columns, 10) {
-			if w := runewidth.StringWidth(v.Fstype); w > maxColContent[10] {
-				maxColContent[10] = w
-			}
-		}
-		if inColumns(opts.Columns, 11) {
-			if w := runewidth.StringWidth(v.Device); w > maxColContent[11] {
-				maxColContent[11] = w
-			}
-		}
-	}
-	return maxColContent
+	l.widths[col] = max(l.widths[col], width)
 }
 
-// computeAssignedWidths computes the assigned widths for dynamic columns (1, 10, 11).
-func computeAssignedWidths(maxColContent map[int]int, opts TableOptions) (map[int]int, int) {
-	visibleCols := append([]int{}, opts.Columns...)
-	nVis := len(visibleCols)
+// fitColumns assigns space to the mountpoint, type and device columns
+// in a 2:1:2 ratio. Give unused space to the column with the most text
+// left to wrap. A negative return means even the fixed cells won't fit.
+func (l *tableLayout) fitColumns(limit int) int {
+	widths := l.widths
+	// One separator per column, two padding cells and a final border.
+	available := limit - 3*len(widths) - 1
+	for _, w := range widths {
+		available -= w
+	}
+	if available >= 0 {
+		return available
+	}
 
-	// Non-content overhead
-	sepWidth := 1
-	paddingPerCol := 2
-	overhead := (nVis+1)*sepWidth + nVis*paddingPerCol
-	totalAllowed := int(*width)
-
-	// Determine targets and their need
-	targets := []int{}
-	weights := map[int]float64{1: 0.4, 10: 0.2, 11: 0.4}
-	weightSum := 0.0
-	for _, t := range []int{1, 10, 11} {
-		if inColumns(opts.Columns, t) {
-			targets = append(targets, t)
-			weightSum += weights[t]
+	type column struct{ number, weight, need int }
+	var flexible []column
+	totalWeight, reserved := 0, 0
+	for _, col := range []column{{1, 2, widths[1]}, {10, 1, widths[10]}, {11, 2, widths[11]}} {
+		if col.need > 0 {
+			flexible = append(flexible, col)
+			available += col.need
+			totalWeight += col.weight
+			reserved += l.minimum[col.number]
 		}
 	}
 
-	// Sum fixed widths of non-target visible columns
-	fixedContentWidth := 0
-	for _, ci := range visibleCols {
-		if ci == 1 || ci == 10 || ci == 11 {
-			continue
+	left := available
+	for _, col := range flexible {
+		// Reserve enough room for the widest rune in each remaining column.
+		minimum := l.minimum[col.number]
+		reserved -= minimum
+		share := available * col.weight / totalWeight
+		w := max(minimum, min(col.need, share, left-reserved))
+		widths[col.number] = w
+		left -= w
+	}
+	for left > 0 {
+		best, need := 0, 0
+		for _, col := range flexible {
+			if missing := col.need - widths[col.number]; missing > need {
+				best, need = col.number, missing
+			}
 		}
-		fixedContentWidth += maxColContent[ci]
-	}
-
-	availableContent := totalAllowed - overhead - fixedContentWidth
-	if availableContent < 0 {
-		availableContent = 0
-	}
-
-	// Cap target allocations by their max content need
-	assigned := map[int]int{}
-	used := 0
-	if availableContent > 0 && len(targets) > 0 {
-		for _, t := range targets {
-			share := int(float64(availableContent) * (weights[t] / weightSum))
-			if share > maxColContent[t] {
-				share = maxColContent[t]
-			}
-			assigned[t] = share
-			used += share
+		if need == 0 {
+			break
 		}
-		// remainder distribution
-		remainder := availableContent - used
-		for remainder > 0 {
-			bestCol := 0
-			bestNeed := 0
-			for _, t := range targets {
-				need := maxColContent[t] - assigned[t]
-				if need > bestNeed {
-					bestNeed = need
-					bestCol = t
-				}
-			}
-			if bestNeed <= 0 {
-				break
-			}
-			take := remainder
-			if take > bestNeed {
-				take = bestNeed
-			}
-			assigned[bestCol] += take
-			remainder -= take
-		}
+		take := min(left, need)
+		widths[best] += take
+		left -= take
 	}
-
-	// Calculate final slack
-	predictedTotal := overhead + fixedContentWidth
-	for _, t := range targets {
-		predictedTotal += assigned[t]
-	}
-	slack := totalAllowed - predictedTotal
-	return assigned, slack
+	return left
 }
 
-// setColumnConfigs configures the columns for the table.
-func setColumnConfigs(tab table.Writer, maxColContent map[int]int, assigned map[int]int, opts TableOptions, barTransformerFunc func(interface{}) string) {
-	cfgs := []table.ColumnConfig{
-		{Number: 1, Hidden: !inColumns(opts.Columns, 1), WidthMax: assigned[1]},
-		{Number: 2, Hidden: !inColumns(opts.Columns, 2), Transformer: sizeTransformer, Align: text.AlignRight, AlignHeader: text.AlignRight, WidthMax: maxColContent[2]},
-		{Number: 3, Hidden: !inColumns(opts.Columns, 3), Transformer: sizeTransformer, Align: text.AlignRight, AlignHeader: text.AlignRight, WidthMax: maxColContent[3]},
-		{Number: 4, Hidden: !inColumns(opts.Columns, 4), Transformer: spaceTransformer, Align: text.AlignRight, AlignHeader: text.AlignRight, WidthMax: maxColContent[4]},
-		{Number: 5, Hidden: !inColumns(opts.Columns, 5), Transformer: barTransformerFunc, AlignHeader: text.AlignCenter, WidthMax: maxColContent[5]},
-		{Number: 6, Hidden: !inColumns(opts.Columns, 6), Align: text.AlignRight, AlignHeader: text.AlignRight, WidthMax: maxColContent[6]},
-		{Number: 7, Hidden: !inColumns(opts.Columns, 7), Align: text.AlignRight, AlignHeader: text.AlignRight, WidthMax: maxColContent[7]},
-		{Number: 8, Hidden: !inColumns(opts.Columns, 8), Align: text.AlignRight, AlignHeader: text.AlignRight, WidthMax: maxColContent[8]},
-		{Number: 9, Hidden: !inColumns(opts.Columns, 9), Transformer: barTransformerFunc, AlignHeader: text.AlignCenter, WidthMax: maxColContent[9]},
-		{Number: 10, Hidden: !inColumns(opts.Columns, 10), WidthMax: assigned[10]},
-		{Number: 11, Hidden: !inColumns(opts.Columns, 11), WidthMax: assigned[11]},
-		{Number: 12, Hidden: true}, // sortBy helper for size
-		{Number: 13, Hidden: true}, // sortBy helper for used
-		{Number: 14, Hidden: true}, // sortBy helper for avail
-		{Number: 15, Hidden: true}, // sortBy helper for usage
-		{Number: 16, Hidden: true}, // sortBy helper for inodes size
-		{Number: 17, Hidden: true}, // sortBy helper for inodes used
-		{Number: 18, Hidden: true}, // sortBy helper for inodes avail
-		{Number: 19, Hidden: true}, // sortBy helper for inodes usage
+// Fixed min and max widths keep separators aligned in every table.
+func (l *tableLayout) columnConfigs(limit int, unicode bool) []table.ColumnConfig {
+	widths := l.widths
+	// Both percentage columns use the same padding, even without bars.
+	percentWidth := max(widths[5], widths[9])
+	var bars []int
+	for _, ci := range []int{5, 9} {
+		if widths[ci] > 0 {
+			widths[ci] = percentWidth
+			bars = append(bars, ci)
+		}
 	}
-	tab.SetColumnConfigs(cfgs)
+	slack := l.fitColumns(limit)
+	barWidth := 0
+	if len(bars) > 0 && slack >= 6 {
+		barWidth = min(slack/len(bars)-1, 20) // one space before the percentage
+		for _, ci := range bars {
+			widths[ci] += barWidth + 1
+		}
+	}
+
+	bar := usageBar(barWidth, percentWidth, unicode)
+	cfgs := make([]table.ColumnConfig, len(l.visible)+1)
+	for i, n := range l.visible {
+		w := l.widths[n]
+		cfg := table.ColumnConfig{Number: i + 1, WidthMin: w, WidthMax: w}
+		switch n {
+		case 5, 9:
+			cfg.Transformer = bar
+			cfg.AlignHeader = text.AlignCenter
+		case 2, 3, 4, 6, 7, 8:
+			cfg.Align, cfg.AlignHeader = text.AlignRight, text.AlignRight
+		}
+		cfgs[i] = cfg
+	}
+	cfgs[len(l.visible)] = table.ColumnConfig{Number: len(cfgs), Hidden: true} // sort key
+	return cfgs
 }
 
-// printTable prints an individual table of mounts.
-func printTable(title string, m []Mount, opts TableOptions) {
-	tab := table.NewWriter()
-	initializeTable(tab, opts)
-	appendHeaders(tab)
-	appendRows(tab, m)
-
-	if tab.Length() == 0 {
+// printTables measures all visible groups before distributing space to
+// columns and usage bars. Each group still has its own title and sort order.
+func printTables(tables []mountTable, opts TableOptions) {
+	if len(tables) == 0 {
 		return
 	}
 
-	maxColContent := computeMaxContentWidths(m, opts)
-	assigned, slack := computeAssignedWidths(maxColContent, opts)
-
-	origPercentWidth5 := maxColContent[5]
-	origPercentWidth9 := maxColContent[9]
-	percentWidth := origPercentWidth5
-	if origPercentWidth9 > percentWidth {
-		percentWidth = origPercentWidth9
+	style := opts.Style
+	style.Size.WidthMax = int(*width)
+	layout := newTableLayout(opts)
+	writers := make([]table.Writer, len(tables))
+	for i, group := range tables {
+		tab := table.NewWriter()
+		tab.SetStyle(style)
+		tab.AppendHeader(layout.headers)
+		layout.appendRows(tab, group.mounts, opts.SortBy)
+		writers[i] = tab
 	}
-
-	barWidth := 0
-	numBars := 0
-	if inColumns(opts.Columns, 5) {
-		numBars++
+	cfgs := layout.columnConfigs(style.Size.WidthMax, opts.StyleName == "unicode")
+	writer := opts.Writer
+	if writer == nil {
+		writer = os.Stdout
 	}
-	if inColumns(opts.Columns, 9) {
-		numBars++
+	for i, group := range tables {
+		rendered := renderTable(writers[i], group.title, opts, cfgs)
+		_, _ = fmt.Fprintln(writer, rendered)
 	}
-	if numBars > 0 && slack >= 6 {
-		// Each bar consumes: barWidth + 1 (for space)
-		// So for numBars, total consumption is: numBars * (barWidth + 1)
-		maxBarWidth := min((slack/numBars)-1, 20)
+}
 
-		if maxBarWidth > 0 {
-			barWidth = maxBarWidth
-			if inColumns(opts.Columns, 5) {
-				maxColContent[5] = barWidth + 1 + percentWidth
-			}
-			if inColumns(opts.Columns, 9) {
-				maxColContent[9] = barWidth + 1 + percentWidth
-			}
-		}
-	}
-
-	// Define barTransformerFunc
-	barTransformerFunc := func(val interface{}) string {
-		usage := val.(float64)
+func usageBar(barWidth, percentWidth int, unicode bool) text.Transformer {
+	yellow, red, _ := strings.Cut(*usageThreshold, ",")
+	yellowUsage, _ := strconv.ParseFloat(yellow, 64)
+	redUsage, _ := strconv.ParseFloat(red, 64)
+	return func(val interface{}) string {
+		cell := val.(usageCell)
+		usage := cell.value
 		if barWidth <= 0 {
-			s := fmt.Sprintf("%*s", percentWidth, fmt.Sprintf("%.1f%%", usage*100))
-			return termenv.String(s).String()
+			return fmt.Sprintf("%*s", percentWidth, cell.label)
 		}
 
 		bw := barWidth
 		var filledChar, halfChar, emptyChar string
-		if opts.StyleName == "unicode" {
+		if unicode {
 			filledChar = "█"
 			halfChar = "▌"
 			emptyChar = " "
@@ -380,16 +311,13 @@ func printTable(title string, m []Mount, opts TableOptions) {
 		emptyStr = strings.Repeat(emptyChar, empty)
 
 		var format string
-		if opts.StyleName == "unicode" {
+		if unicode {
 			format = "%s%s %*s"
 		} else {
 			format = "[%s%s] %*s"
 		}
 
 		// Apply colors
-		redUsage, _ := strconv.ParseFloat(strings.Split(*usageThreshold, ",")[1], 64)
-		yellowUsage, _ := strconv.ParseFloat(strings.Split(*usageThreshold, ",")[0], 64)
-
 		var fgColor termenv.Color
 		switch {
 		case usage >= redUsage:
@@ -402,7 +330,7 @@ func printTable(title string, m []Mount, opts TableOptions) {
 
 		filledPart := termenv.String(filledStr).Foreground(fgColor)
 		emptyPart := termenv.String(emptyStr)
-		if opts.StyleName == "unicode" {
+		if unicode {
 			// Add background to filled part to prevent black spaces in half blocks
 			// Use a background color that complements the foreground
 			var bgColor termenv.Color
@@ -419,19 +347,23 @@ func printTable(title string, m []Mount, opts TableOptions) {
 			emptyPart = emptyPart.Background(bgColor)
 		}
 
-		s := fmt.Sprintf(format, filledPart, emptyPart, percentWidth, fmt.Sprintf("%.1f%%", usage*100))
-		return termenv.String(s).String()
+		return fmt.Sprintf(format, filledPart, emptyPart, percentWidth, cell.label)
 	}
+}
 
-	setColumnConfigs(tab, maxColContent, assigned, opts, barTransformerFunc)
+// renderTable renders an individual table of mounts.
+func renderTable(tab table.Writer, title string, opts TableOptions, cfgs []table.ColumnConfig) string {
+	tab.SetColumnConfigs(cfgs)
 
 	suffix := "device"
 	if tab.Length() > 1 {
 		suffix = "devices"
 	}
-	tab.SetTitle("%d %s %s", tab.Length(), title, suffix)
+	// A framed title needs two borders, two spaces and a character.
+	if tab.Style().Size.WidthMax >= 5 {
+		tab.SetTitle("%d %s %s", tab.Length(), title, suffix)
+	}
 
-	// tab.AppendFooter(table.Row{fmt.Sprintf("%d %s", tab.Length(), title)})
 	sortMode := table.Asc
 	if opts.Reverse {
 		sortMode = table.Dsc
@@ -444,22 +376,13 @@ func printTable(title string, m []Mount, opts TableOptions) {
 		}
 	}
 
-	tab.SortBy([]table.SortBy{{Number: opts.SortBy, Mode: sortMode}})
-	tab.Render()
+	tab.SortBy([]table.SortBy{{Number: len(cfgs), Mode: sortMode}})
+	return tab.Render()
 }
 
-// sizeTransformer makes a size human-readable.
-func sizeTransformer(val interface{}) string {
-	return sizeToString(val.(uint64))
-}
-
-// spaceTransformer makes a size human-readable and applies a color coding.
-func spaceTransformer(val interface{}) string {
-	free := val.(uint64)
-
+// formatSpace makes a size human-readable and applies a color coding.
+func formatSpace(free, yellowAvail, redAvail uint64) string {
 	s := termenv.String(sizeToString(free))
-	redAvail, _ := stringToSize(strings.Split(*availThreshold, ",")[1])
-	yellowAvail, _ := stringToSize(strings.Split(*availThreshold, ",")[0])
 	switch {
 	case free < redAvail:
 		s = s.Foreground(theme.colorRed)
@@ -470,18 +393,6 @@ func spaceTransformer(val interface{}) string {
 	}
 
 	return s.String()
-}
-
-// inColumns return true if the column with index i is in the slice of visible
-// columns cols.
-func inColumns(cols []int, i int) bool {
-	for _, v := range cols {
-		if v == i {
-			return true
-		}
-	}
-
-	return false
 }
 
 // sizeToString prettifies sizes.
